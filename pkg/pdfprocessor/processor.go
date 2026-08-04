@@ -574,7 +574,11 @@ func addFormFields(ctx *model.Context, blanks []Blank) error {
 	textFieldCount := 1
 	checkboxCount := 1
 
-	pageDicts := make(map[int]types.Dict)
+	type pageInfo struct {
+		Dict   types.Dict
+		IndRef *types.IndirectRef
+	}
+	pageInfos := make(map[int]pageInfo)
 
 	for _, blank := range blanks {
 		h := blank.Height
@@ -595,23 +599,56 @@ func addFormFields(ctx *model.Context, blanks []Blank) error {
 			types.Float(ury),
 		}
 
+		// Retrieve or use cached Page Dict & IndirectRef
+		info, ok := pageInfos[blank.PageNum]
+		if !ok {
+			pDict, pIndRef, _, err := ctx.PageDict(blank.PageNum, false)
+			if err != nil {
+				return fmt.Errorf("failed to get page dict for page %d: %v", blank.PageNum, err)
+			}
+			info = pageInfo{Dict: pDict, IndRef: pIndRef}
+			pageInfos[blank.PageNum] = info
+		}
+
 		fieldDict := types.NewDict()
 		fieldDict.Insert("Type", types.Name("Annot"))
 		fieldDict.Insert("Subtype", types.Name("Widget"))
 		// Print flag
 		fieldDict.Insert("F", types.Integer(4))
 		fieldDict.Insert("Rect", rectArray)
+		if info.IndRef != nil {
+			fieldDict.Insert("P", *info.IndRef)
+		}
+
+		// Border Style (1pt solid border)
+		bsDict := types.NewDict()
+		bsDict.Insert("W", types.Float(1.0))
+		bsDict.Insert("S", types.Name("S"))
+		fieldDict.Insert("BS", bsDict)
 
 		if blank.IsCheckbox {
+			// Checkbox appearance characteristics: dark border, white/gray fill
+			mkDict := types.NewDict()
+			mkDict.Insert("BC", types.Array{types.Float(0.2), types.Float(0.2), types.Float(0.2)})
+			mkDict.Insert("BG", types.Array{types.Float(0.96), types.Float(0.96), types.Float(0.96)})
+			mkDict.Insert("CA", types.StringLiteral("4")) // ZapfDingbats checkmark
+
 			fieldDict.Insert("FT", types.Name("Btn"))
 			fieldDict.Insert("T", types.StringLiteral(fmt.Sprintf("CheckboxField_%d", checkboxCount)))
 			fieldDict.Insert("V", types.Name("Off"))  // Default: Off (unchecked)
 			fieldDict.Insert("AS", types.Name("Off")) // Default state: Off
+			fieldDict.Insert("MK", mkDict)
 			checkboxCount++
 		} else {
+			// Text field appearance characteristics: soft blue border, light blue tint background
+			mkDict := types.NewDict()
+			mkDict.Insert("BC", types.Array{types.Float(0.2), types.Float(0.4), types.Float(0.8)})
+			mkDict.Insert("BG", types.Array{types.Float(0.93), types.Float(0.96), types.Float(1.0)})
+
 			fieldDict.Insert("FT", types.Name("Tx")) // Text Field
 			fieldDict.Insert("T", types.StringLiteral(fmt.Sprintf("TextField_%d", textFieldCount)))
-			fieldDict.Insert("DA", types.StringLiteral("/Helv 0 Tf 0 g")) // Set local DA for Chrome compatibility
+			fieldDict.Insert("DA", types.StringLiteral("/Helv 10 Tf 0 0 0.8 rg")) // Set local DA
+			fieldDict.Insert("MK", mkDict)
 			textFieldCount++
 		}
 
@@ -621,19 +658,8 @@ func addFormFields(ctx *model.Context, blanks []Blank) error {
 		}
 		fields = append(fields, *fieldIndRef)
 
-		// Retrieve or use cached Page Dict
-		pageDict, ok := pageDicts[blank.PageNum]
-		if !ok {
-			var err error
-			pageDict, _, _, err = ctx.PageDict(blank.PageNum, false)
-			if err != nil {
-				return fmt.Errorf("failed to get page dict for page %d: %v", blank.PageNum, err)
-			}
-			pageDicts[blank.PageNum] = pageDict
-		}
-
 		var annots types.Array
-		annotsObj, found := pageDict.Find("Annots")
+		annotsObj, found := info.Dict.Find("Annots")
 		if found {
 			if a, ok := annotsObj.(types.Array); ok {
 				annots = a
@@ -650,7 +676,7 @@ func addFormFields(ctx *model.Context, blanks []Blank) error {
 			}
 		}
 		annots = append(annots, *fieldIndRef)
-		pageDict.Update("Annots", annots)
+		info.Dict.Update("Annots", annots)
 	}
 
 	acroForm.Update("Fields", fields)
