@@ -23,6 +23,7 @@ func main() {
 		createForm9DecorativeBanners,
 		createForm10MultiPageKYC,
 		createForm11Disclaimers,
+		createForm12HealthAndMedical,
 	}
 
 	for i, createForm := range forms {
@@ -334,6 +335,92 @@ func createForm11Disclaimers(filename string) error {
 	pdf.SetFont("Arial", "", 11)
 	pdf.Text(50, 370, "Customer Comments (Leave completely blank):")
 	pdf.Rect(50, 385, 500, 100, "D")
+
+	return pdf.OutputFileAndClose(filename)
+}
+
+// Form 12: HEALTH HISTORY & MEDICAL REPORT FORM (Checkboxes, Thin Lines, Tables, Disclaimers)
+func createForm12HealthAndMedical(filename string) error {
+	pdf := gofpdf.New("P", "pt", "A4", "")
+	pdf.SetLineWidth(1)
+	pdf.SetFont("Arial", "", 10)
+
+	// --- PAGE 1: Personal & Medical History ---
+	pdf.AddPage()
+	pdf.SetFont("Arial", "B", 14)
+	pdf.Text(50, 40, "CHILD'S PREADMISSION HEALTH HISTORY - PARENT'S REPORT")
+	pdf.SetFont("Arial", "", 10)
+
+	// Header line fields
+	pdf.Text(50, 70, "CHILD'S NAME:")
+	pdf.Line(130, 70, 350, 70)
+
+	pdf.Text(370, 70, "SEX:")
+	pdf.Line(400, 70, 470, 70)
+
+	pdf.Text(480, 70, "BIRTH DATE:")
+	pdf.Line(545, 70, 580, 70)
+
+	pdf.Text(50, 100, "FATHER'S NAME:")
+	pdf.Line(140, 100, 350, 100)
+
+	pdf.Text(370, 100, "DOES FATHER LIVE IN HOME WITH CHILD?")
+	pdf.Line(535, 100, 580, 100)
+
+	// Past Illnesses Checkboxes
+	pdf.SetFont("Arial", "B", 11)
+	pdf.Text(50, 140, "PAST ILLNESSES - Check illnesses that child has had:")
+	pdf.SetFont("Arial", "", 10)
+
+	// Column 1 checkboxes
+	pdf.Rect(50, 155, 12, 12, "D")
+	pdf.Text(70, 165, "Chicken Pox")
+
+	pdf.Rect(50, 175, 12, 12, "D")
+	pdf.Text(70, 185, "Asthma")
+
+	pdf.Rect(50, 195, 12, 12, "D")
+	pdf.Text(70, 205, "Rheumatic Fever")
+
+	// Column 2 checkboxes
+	pdf.Rect(200, 155, 12, 12, "D")
+	pdf.Text(220, 165, "Diabetes")
+
+	pdf.Rect(200, 175, 12, 12, "D")
+	pdf.Text(220, 185, "Epilepsy")
+
+	pdf.Rect(200, 195, 12, 12, "D")
+	pdf.Text(220, 205, "Whooping cough")
+
+	// Column 3 checkboxes
+	pdf.Rect(350, 155, 12, 12, "D")
+	pdf.Text(370, 165, "Poliomyelitis")
+
+	pdf.Rect(350, 175, 12, 12, "D")
+	pdf.Text(370, 185, "Ten-Day Measles")
+
+	pdf.Rect(350, 195, 12, 12, "D")
+	pdf.Text(370, 205, "Three-Day Measles")
+
+	// Yes / No Question with Checkboxes
+	pdf.Text(50, 240, "IS CHILD TOILET TRAINED?")
+	pdf.Rect(200, 230, 12, 12, "D")
+	pdf.Text(218, 240, "YES")
+	pdf.Rect(250, 230, 12, 12, "D")
+	pdf.Text(268, 240, "NO")
+
+	pdf.Text(310, 240, "IF YES, AT WHAT STAGE: ______________________")
+
+	// Explanation text area line
+	pdf.Text(50, 280, "REASON FOR REQUESTING DAY CARE PLACEMENT:")
+	pdf.Line(50, 310, 580, 310)
+	pdf.Line(50, 330, 580, 330)
+
+	pdf.Text(50, 370, "PARENT'S SIGNATURE:")
+	pdf.Line(170, 370, 420, 370)
+
+	pdf.Text(440, 370, "DATE:")
+	pdf.Line(475, 370, 580, 370)
 
 	return pdf.OutputFileAndClose(filename)
 }
