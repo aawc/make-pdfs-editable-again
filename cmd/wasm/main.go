@@ -18,6 +18,10 @@ func makePdfEditableWrapper(this js.Value, args []js.Value) interface{} {
 	// 1. Retrieve Uint8Array from JS
 	jsBytes := args[0]
 	length := jsBytes.Get("byteLength").Int()
+	maxSize := 50 * 1024 * 1024 // 50 MB ceiling
+	if length > maxSize {
+		return map[string]interface{}{"error": fmt.Sprintf("PDF payload size (%d bytes) exceeds maximum 50 MB limit", length)}
+	}
 	inBytes := make([]byte, length)
 	js.CopyBytesToGo(inBytes, jsBytes)
 

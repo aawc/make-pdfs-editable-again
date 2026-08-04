@@ -5,6 +5,8 @@ import (
 	"fmt"
 	"log"
 	"os"
+	"path/filepath"
+	"strings"
 
 	"github.com/aawc/make-pdfs-editable-again/pkg/pdfprocessor"
 )
@@ -24,7 +26,12 @@ func main() {
 	}
 
 	if output == "" {
-		output = input[:len(input)-len(".pdf")] + "_editable.pdf"
+		ext := filepath.Ext(input)
+		if ext != "" {
+			output = strings.TrimSuffix(input, ext) + "_editable" + ext
+		} else {
+			output = input + "_editable.pdf"
+		}
 	}
 
 	err := pdfprocessor.DetectAndInject(input, output)
