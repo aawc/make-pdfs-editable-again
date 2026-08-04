@@ -90,15 +90,59 @@ func DetectAndInjectBytes(inBytes []byte) ([]byte, error) {
 }
 
 
+type CTM [6]float64
+
+func identityCTM() CTM {
+	return CTM{1, 0, 0, 1, 0, 0}
+}
+
+func multCTM(m1, m2 CTM) CTM {
+	return CTM{
+		m1[0]*m2[0] + m1[1]*m2[2],
+		m1[0]*m2[1] + m1[1]*m2[3],
+		m1[2]*m2[0] + m1[3]*m2[2],
+		m1[2]*m2[1] + m1[3]*m2[3],
+		m1[4]*m2[0] + m1[5]*m2[2] + m2[4],
+		m1[4]*m2[1] + m1[5]*m2[3] + m2[5],
+	}
+}
+
+func transformPoint(x, y float64, ctm CTM) (float64, float64) {
+	tx := ctm[0]*x + ctm[2]*y + ctm[4]
+	ty := ctm[1]*x + ctm[3]*y + ctm[5]
+	return tx, ty
+}
+
+func transformDim(w, h float64, ctm CTM) (float64, float64) {
+	tw := math.Abs(ctm[0]*w + ctm[2]*h)
+	th := math.Abs(ctm[1]*w + ctm[3]*h)
+	return tw, th
+}
+
 func extractBlanksFromPage(ctx *model.Context, pageNum int) ([]Blank, error) {
 	var blanks []Blank
 	var textBoxes []TextBox
 
-	// Note: in pdfcpu v0.6.x+ to get page content:
-	// Use ctx.PageContent(pageDict, pageObjNr)
 	pageDict, pageDictIndRef, _, err := ctx.PageDict(pageNum, false)
 	if err != nil {
 		return nil, err
+	}
+
+	pageWidth := 612.0
+	pageHeight := 792.0
+	if mbObj, found := pageDict.Find("MediaBox"); found {
+		if arr, ok := mbObj.(types.Array); ok && len(arr) == 4 {
+			if f2, ok := arr[2].(types.Float); ok {
+				pageWidth = float64(f2)
+			} else if i2, ok := arr[2].(types.Integer); ok {
+				pageWidth = float64(i2)
+			}
+			if f3, ok := arr[3].(types.Float); ok {
+				pageHeight = float64(f3)
+			} else if i3, ok := arr[3].(types.Integer); ok {
+				pageHeight = float64(i3)
+			}
+		}
 	}
 
 	streamBytes, err := ctx.PageContent(pageDict, pageDictIndRef.ObjectNumber.Value())
@@ -107,6 +151,9 @@ func extractBlanksFromPage(ctx *model.Context, pageNum int) ([]Blank, error) {
 	}
 
 	tokens := tokenize(streamBytes)
+
+	var gStack []CTM
+	curCTM := identityCTM()
 
 	var lastX, lastY float64
 	var textX, textY float64
@@ -119,35 +166,54 @@ func extractBlanksFromPage(ctx *model.Context, pageNum int) ([]Blank, error) {
 		op := string(tokens[i])
 
 		switch op {
+		case "q":
+			gStack = append(gStack, curCTM)
+		case "Q":
+			if len(gStack) > 0 {
+				curCTM = gStack[len(gStack)-1]
+				gStack = gStack[:len(gStack)-1]
+			} else {
+				curCTM = identityCTM()
+			}
+		case "cm":
+			if i >= 6 {
+				m := CTM{
+					parseNum(string(tokens[i-6])),
+					parseNum(string(tokens[i-5])),
+					parseNum(string(tokens[i-4])),
+					parseNum(string(tokens[i-3])),
+					parseNum(string(tokens[i-2])),
+					parseNum(string(tokens[i-1])),
+				}
+				curCTM = multCTM(curCTM, m)
+			}
 		case "m": // move to
 			if i >= 2 {
-				lastX = parseNum(string(tokens[i-2]))
-				lastY = parseNum(string(tokens[i-1]))
+				rawX := parseNum(string(tokens[i-2]))
+				rawY := parseNum(string(tokens[i-1]))
+				lastX, lastY = transformPoint(rawX, rawY, curCTM)
 			}
 		case "l": // line to
 			if i >= 2 {
-				toX := parseNum(string(tokens[i-2]))
-				toY := parseNum(string(tokens[i-1]))
+				rawToX := parseNum(string(tokens[i-2]))
+				rawToY := parseNum(string(tokens[i-1]))
+				toX, toY := transformPoint(rawToX, rawToY, curCTM)
 
-				diffY := toY - lastY
-				if diffY < 0 {
-					diffY = -diffY
-				}
+				diffY := math.Abs(toY - lastY)
 
 				if diffY < 2.0 {
 					length := toX - lastX
+					startPointX := lastX
 					if length < 0 {
 						length = -length
-						// swap
-						tmp := toX
-						toX = lastX
-						lastX = tmp
+						startPointX = toX
 					}
 
-					if length > 30.0 {
+					// Bounds check: ignore page margin lines
+					if length > 25.0 && length < (pageWidth-30.0) && startPointX >= 10.0 && startPointX <= (pageWidth-20.0) && lastY >= 10.0 && lastY <= (pageHeight-10.0) {
 						blanks = append(blanks, Blank{
 							PageNum:     pageNum,
-							X:           lastX,
+							X:           startPointX,
 							Y:           lastY,
 							Width:       length,
 							Height:      1,
@@ -160,81 +226,81 @@ func extractBlanksFromPage(ctx *model.Context, pageNum int) ([]Blank, error) {
 			}
 		case "re": // rectangle
 			if i >= 4 {
-				x := parseNum(string(tokens[i-4]))
-				y := parseNum(string(tokens[i-3]))
-				w := parseNum(string(tokens[i-2]))
-				h := parseNum(string(tokens[i-1]))
+				rawX := parseNum(string(tokens[i-4]))
+				rawY := parseNum(string(tokens[i-3]))
+				rawW := parseNum(string(tokens[i-2]))
+				rawH := parseNum(string(tokens[i-1]))
 
-				wAbs := w
-				if wAbs < 0 {
-					wAbs = -wAbs
+				rectX, rectY := transformPoint(rawX, rawY, curCTM)
+				wAbs, hAbs := transformDim(rawW, rawH, curCTM)
+
+				if rawW < 0 {
+					rectX -= wAbs
 				}
-				hAbs := h
-				if hAbs < 0 {
-					hAbs = -hAbs
+				if rawH < 0 {
+					rectY -= hAbs
 				}
 
+				diffDim := math.Abs(wAbs - hAbs)
 				isCheckbox := false
-				diffDim := wAbs - hAbs
-				if diffDim < 0 {
-					diffDim = -diffDim
-				}
-				if wAbs >= 8 && wAbs <= 20 && hAbs >= 8 && hAbs <= 20 && diffDim <= 1.5 {
+				if wAbs >= 7.0 && wAbs <= 22.0 && hAbs >= 7.0 && hAbs <= 22.0 && diffDim <= 2.5 {
 					isCheckbox = true
 				}
 
-				if (wAbs > 30 && wAbs < 600 && hAbs > 12 && hAbs < 400) || isCheckbox {
-					rectX := x
-					rectY := y
-					if w < 0 {
-						rectX = x + w
-					}
-					if h < 0 {
-						rectY = y + h
-					}
+				inBounds := rectX >= 10.0 && rectX <= (pageWidth-15.0) && rectY >= 10.0 && rectY <= (pageHeight-15.0) && wAbs < (pageWidth-20.0)
 
-					blanks = append(blanks, Blank{
-						PageNum:     pageNum,
-						X:           rectX,
-						Y:           rectY,
-						Width:       wAbs,
-						Height:      hAbs,
-						IsRectangle: true,
-						IsCheckbox:  isCheckbox,
-					})
+				if inBounds {
+					if isCheckbox {
+						blanks = append(blanks, Blank{
+							PageNum:     pageNum,
+							X:           rectX,
+							Y:           rectY,
+							Width:       wAbs,
+							Height:      hAbs,
+							IsRectangle: true,
+							IsCheckbox:  true,
+						})
+					} else if hAbs <= 3.5 && wAbs >= 25.0 {
+						// Thin horizontal line rectangle
+						blanks = append(blanks, Blank{
+							PageNum:     pageNum,
+							X:           rectX,
+							Y:           rectY,
+							Width:       wAbs,
+							Height:      1,
+							IsRectangle: false,
+							IsCheckbox:  false,
+						})
+					} else if wAbs > 30 && wAbs < 600 && hAbs > 12 && hAbs < 400 {
+						blanks = append(blanks, Blank{
+							PageNum:     pageNum,
+							X:           rectX,
+							Y:           rectY,
+							Width:       wAbs,
+							Height:      hAbs,
+							IsRectangle: true,
+							IsCheckbox:  false,
+						})
+					}
 				}
 			}
 		case "BT":
-			textX = 0
-			textY = 0
-			lineX = 0
-			lineY = 0
-		case "Td":
+			textX, textY = transformPoint(0, 0, curCTM)
+			lineX, lineY = textX, textY
+		case "Td", "TD":
 			if i >= 2 {
 				tx := parseNum(string(tokens[i-2]))
 				ty := parseNum(string(tokens[i-1]))
 				lineX += tx
 				lineY += ty
-				textX = lineX
-				textY = lineY
-			}
-		case "TD":
-			if i >= 2 {
-				tx := parseNum(string(tokens[i-2]))
-				ty := parseNum(string(tokens[i-1]))
-				lineX += tx
-				lineY += ty
-				textX = lineX
-				textY = lineY
+				textX, textY = lineX, lineY
 			}
 		case "Tm":
 			if i >= 6 {
 				e := parseNum(string(tokens[i-2]))
 				f := parseNum(string(tokens[i-1]))
-				lineX = e
-				lineY = f
-				textX = lineX
-				textY = lineY
+				lineX, lineY = transformPoint(e, f, curCTM)
+				textX, textY = lineX, lineY
 			}
 		case "Tf":
 			if i >= 2 {
@@ -299,7 +365,7 @@ func extractBlanksFromPage(ctx *model.Context, pageNum int) ([]Blank, error) {
 	// 2. Filter out any detected rectangles that contain pre-existing text elements
 	var filteredBlanks []Blank
 	for _, b := range blanks {
-		if b.IsRectangle {
+		if b.IsRectangle && !b.IsCheckbox {
 			intersects := false
 			for _, t := range textBoxes {
 				// AABB intersection checks: skip if not overlapping
@@ -505,7 +571,8 @@ func addFormFields(ctx *model.Context, blanks []Blank) error {
 		fields = types.Array{}
 	}
 
-	fieldCount := len(fields) + 1
+	textFieldCount := 1
+	checkboxCount := 1
 
 	pageDicts := make(map[int]types.Dict)
 
@@ -537,13 +604,15 @@ func addFormFields(ctx *model.Context, blanks []Blank) error {
 
 		if blank.IsCheckbox {
 			fieldDict.Insert("FT", types.Name("Btn"))
-			fieldDict.Insert("T", types.StringLiteral(fmt.Sprintf("CheckboxField_%d", fieldCount)))
+			fieldDict.Insert("T", types.StringLiteral(fmt.Sprintf("CheckboxField_%d", checkboxCount)))
 			fieldDict.Insert("V", types.Name("Off"))  // Default: Off (unchecked)
 			fieldDict.Insert("AS", types.Name("Off")) // Default state: Off
+			checkboxCount++
 		} else {
 			fieldDict.Insert("FT", types.Name("Tx")) // Text Field
-			fieldDict.Insert("T", types.StringLiteral(fmt.Sprintf("TextField_%d", fieldCount)))
+			fieldDict.Insert("T", types.StringLiteral(fmt.Sprintf("TextField_%d", textFieldCount)))
 			fieldDict.Insert("DA", types.StringLiteral("/Helv 0 Tf 0 g")) // Set local DA for Chrome compatibility
+			textFieldCount++
 		}
 
 		fieldIndRef, err := ctx.IndRefForNewObject(fieldDict)
@@ -582,8 +651,6 @@ func addFormFields(ctx *model.Context, blanks []Blank) error {
 		}
 		annots = append(annots, *fieldIndRef)
 		pageDict.Update("Annots", annots)
-
-		fieldCount++
 	}
 
 	acroForm.Update("Fields", fields)
@@ -596,10 +663,12 @@ func deduplicateBlanks(blanks []Blank) []Blank {
 		isDuplicate := false
 		for _, u := range unique {
 			if u.PageNum == b.PageNum &&
-				math.Abs(u.X-b.X) < 2.0 &&
-				math.Abs(u.Y-b.Y) < 2.0 &&
+				u.IsCheckbox == b.IsCheckbox &&
+				u.IsRectangle == b.IsRectangle &&
+				math.Abs(u.X-b.X) < 3.0 &&
+				math.Abs(u.Y-b.Y) < 3.0 &&
 				math.Abs(u.Width-b.Width) < 5.0 &&
-				u.IsRectangle == b.IsRectangle {
+				math.Abs(u.Height-b.Height) < 5.0 {
 				isDuplicate = true
 				break
 			}
@@ -610,3 +679,4 @@ func deduplicateBlanks(blanks []Blank) []Blank {
 	}
 	return unique
 }
+
